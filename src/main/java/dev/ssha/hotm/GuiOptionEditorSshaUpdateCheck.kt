@@ -32,23 +32,26 @@ class GuiOptionEditorSshaUpdateCheck(option: ProcessedOption) : GuiOptionEditor(
     override fun render(context: RenderContext, x: Int, y: Int, width: Int) {
         val fr = context.minecraft.defaultFontRenderer
 
-        context.pushMatrix()
-        context.translate(x.toFloat() + 10, y.toFloat())
-        val adjustedWidth = width - 20
+        val rowX = x + 10
+        val rowWidth = width - 20
         val update = SshaUpdateMenu.hasUpdate()
 
+        context.pushMatrix()
+        context.translate(rowX.toFloat(), y.toFloat())
+
         if (update) {
+            install.text = SshaUpdateMenu.primaryLabel()
             install.width = install.getWidth(context)
-            install.render(context, getInstallPosition(adjustedWidth), INSTALL_Y)
+            install.render(context, getInstallPosition(rowWidth), INSTALL_Y)
             download.width = download.getWidth(context)
-            download.render(context, getDownloadPosition(adjustedWidth), DOWNLOAD_Y)
+            download.render(context, getDownloadPosition(rowWidth), DOWNLOAD_Y)
             changelog.width = changelog.getWidth(context)
-            changelog.render(context, getChangelogPosition(adjustedWidth), CHANGELOG_Y)
+            changelog.render(context, getChangelogPosition(rowWidth), CHANGELOG_Y)
         }
 
         val widthRemaining = if (update) {
-            adjustedWidth - maxOf(install.width, download.width, changelog.width) - 10
-        } else adjustedWidth
+            rowWidth - maxOf(install.width, download.width, changelog.width) - 10
+        } else rowWidth
 
         context.scale(2F, 2F)
         context.drawStringCenteredScaledMaxWidth(
@@ -64,8 +67,8 @@ class GuiOptionEditorSshaUpdateCheck(option: ProcessedOption) : GuiOptionEditor(
         context.popMatrix()
         check.text = SshaUpdateMenu.checkLabel()
         check.width = check.getWidth(context)
-        // Below the version text; x is untranslated here so it lines up with the row.
-        check.render(context, x + 10, y + CHECK_Y)
+        // Below the version text, aligned with the row.
+        check.render(context, rowX, y + CHECK_Y)
     }
 
     private fun getInstallPosition(width: Int) = width - install.width
@@ -98,19 +101,18 @@ class GuiOptionEditorSshaUpdateCheck(option: ProcessedOption) : GuiOptionEditor(
         val event = mouseEvent as? MouseEvent.Click ?: return false
         if (event.mouseButton != 0) return false
 
-        fun isInside(width: Int, height: Int, def: GuiElementButton): Boolean {
-            val inX = (mouseX - width - x) in (0..def.width)
-            val inY = (mouseY - height - y) in (0..def.height)
-            return inX && inY
-        }
+        fun isInside(left: Int, top: Int, def: GuiElementButton): Boolean =
+            mouseX >= left && mouseX < left + def.width &&
+                mouseY >= top && mouseY < top + def.height
 
         val isMouseButtonDown = event.mouseState
         val update = SshaUpdateMenu.hasUpdate()
-        val isInsideInstall = update && isInside(getInstallPosition(width - 20), height = INSTALL_Y, install)
-        val isInsideDownload = update && isInside(getDownloadPosition(width - 20), height = DOWNLOAD_Y, download)
-        val isInsideChangelog = update && isInside(getChangelogPosition(width - 20), height = CHANGELOG_Y, changelog)
-        // The check button renders untranslated at x + 10, so its exact hit box needs the +10.
-        val isInsideCheck = isInside(10, CHECK_Y, check)
+        val rowX = x + 10
+        val rowWidth = width - 20
+        val isInsideInstall = update && isInside(rowX + getInstallPosition(rowWidth), y + INSTALL_Y, install)
+        val isInsideDownload = update && isInside(rowX + getDownloadPosition(rowWidth), y + DOWNLOAD_Y, download)
+        val isInsideChangelog = update && isInside(rowX + getChangelogPosition(rowWidth), y + CHANGELOG_Y, changelog)
+        val isInsideCheck = isInside(rowX, y + CHECK_Y, check)
 
         // We want to trigger the action when the user releases their mouse button, because this is
         // the standard expectation for most UIs
@@ -131,7 +133,8 @@ class GuiOptionEditorSshaUpdateCheck(option: ProcessedOption) : GuiOptionEditor(
 
         return when {
             installClicked -> {
-                SshaUpdateMenu.onInstall()
+                if (SshaUpdateMenu.canInstall()) SshaUpdateMenu.onInstall()
+                else SshaUpdateMenu.onRestart()
                 true
             }
 

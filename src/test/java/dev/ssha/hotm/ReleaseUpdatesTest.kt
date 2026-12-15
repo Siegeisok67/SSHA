@@ -2,6 +2,8 @@ package dev.ssha.hotm
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -37,20 +39,33 @@ class ReleaseUpdatesTest {
         assertEquals("v1.2.0", update?.versionNumber?.asString)
         assertEquals("a".repeat(64), update?.sha256)
         assertEquals(null, source.releaseUpdate(valid.copy(prerelease = true)))
-        assertEquals(null, source.releaseUpdate(valid.copy(assets = listOf(
-            ReleaseAsset("ssha_1.2.0-source.zip", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0-source.zip", digest),
-        ))))
-        assertEquals(null, source.releaseUpdate(valid.copy(assets = listOf(
-            ReleaseAsset("ssha_1.2.0.jar", "https://example.com/ssha_1.2.0.jar", digest),
-        ))))
-        assertEquals(null, source.releaseUpdate(valid.copy(assets = listOf(
-            ReleaseAsset("ssha_1.2.0.jar", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0.jar", "sha256:bad"),
-        ))))
-        assertEquals(null, source.releaseUpdate(valid.copy(assets = listOf(
-            ReleaseAsset("ssha_1.2.0.jar", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0.jar", null),
-        ))))
-        assertEquals(null, source.releaseUpdate(valid.copy(assets = listOf(
-            ReleaseAsset("ssha_1.2.0.jar", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0.jar", "sha256:bad"),
-        ))))
+        assertNull(source.releaseUpdate(valid.copy(tagName = "release-1.2.0")))
+        assertNull(source.releaseUpdate(valid.copy(tagName = null)))
+        assertThrows(IllegalStateException::class.java) { source.releaseUpdate(valid.copy(assets = null)) }
+        assertThrows(IllegalStateException::class.java) {
+            source.releaseUpdate(valid.copy(assets = listOf(
+                ReleaseAsset("ssha_1.2.0-source.zip", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0-source.zip", digest),
+            )))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            source.releaseUpdate(valid.copy(assets = listOf(
+                ReleaseAsset("ssha_1.2.0.jar", "https://example.com/ssha_1.2.0.jar", digest),
+            )))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            source.releaseUpdate(valid.copy(assets = listOf(
+                ReleaseAsset("ssha_1.2.0.jar", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0.jar", "sha256:bad"),
+            )))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            source.releaseUpdate(valid.copy(assets = listOf(
+                ReleaseAsset("ssha_1.2.0.jar", "https://github.com/Siegeisok67/SSHA/releases/download/v1.2.0/ssha_1.2.0.jar", null),
+            )))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            source.releaseUpdate(valid.copy(assets = listOf(
+                ReleaseAsset("ssha_1.2.0.jar", null, digest),
+            )))
+        }
     }
 }

@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
@@ -89,6 +90,46 @@ class LiveMiningTrackingTest {
         assertFalse(tracker.message("You used your Mining Speed Boost Pickaxe Ability!", 120_000L))
         assertTrue(tracker.message("Your Mining Speed Boost Pickaxe Ability is now available!", 180_000L))
         assertEquals(90_000L, PickaxeResetTracker.durationMillis("1:30"))
+    }
+
+    @Test
+    fun `stale available row after ability use is ignored until a cooldown row arrives`() {
+        val tracker = PickaxeResetTracker()
+        assertFalse(tracker.message("You used your Mining Speed Boost Pickaxe Ability!", 0L))
+        assertFalse(tracker.observe(listOf("Mining Speed Boost: Available"), 100L))
+        assertFalse(tracker.observe(listOf("Mining Speed Boost: Ready"), 200L))
+        assertFalse(tracker.observe(listOf("Mining Speed Boost: 0s"), 300L))
+        assertFalse(tracker.observe(listOf("Mining Speed Boost: 1m 30s"), 1_000L))
+        assertTrue(tracker.observe(listOf("Mining Speed Boost: Available"), 91_001L))
+        assertFalse(tracker.observe(listOf("Mining Speed Boost: Available"), 91_002L))
+    }
+
+    @Test
+    fun `malformed or overflowing pickaxe durations are rejected`() {
+        assertNull(PickaxeResetTracker.durationMillis("999999999999999999999999999999999:00"))
+        assertNull(PickaxeResetTracker.durationMillis("1:60"))
+        assertNull(PickaxeResetTracker.durationMillis("1:2"))
+        assertNull(PickaxeResetTracker.durationMillis("nope"))
+        assertNull(PickaxeResetTracker.durationMillis(""))
+        assertNull(PickaxeResetTracker.durationMillis("-1m"))
+        assertEquals(0L, PickaxeResetTracker.durationMillis("0:00"))
+        assertEquals(90_000L, PickaxeResetTracker.durationMillis("1m 30s"))
+    }
+
+    @Test
+    fun `powder settle flushes pending gains once and resets state`() {
+        val accounting = PowderAccounting()
+        accounting.message("Commission Rewards", 0L)
+        accounting.message("+400 Mithril Powder", 10L)
+        accounting.delta(500L, 50L, MiningEventType.DOUBLE_POWDER)
+        val gains = mutableListOf<PowderAccounting.Gain>()
+        accounting.settle(100L, includeCommissions = false) { gain, _ -> gains.add(gain) }
+        assertEquals(listOf(PowderAccounting.Gain(100L, 50L, 0L)), gains)
+        accounting.settle(200L, includeCommissions = false) { _, _ -> fail("Settled state must not emit twice") }
+        accounting.delta(300L, 300L, null)
+        val later = mutableListOf<Long>()
+        accounting.settle(400L, includeCommissions = false) { gain, _ -> later.add(gain.amount) }
+        assertEquals(listOf(300L), later)
     }
 
     @Test

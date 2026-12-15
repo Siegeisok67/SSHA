@@ -55,12 +55,21 @@ internal data class GrindingWidgetSettings(
     var showSession: Boolean = false,
     var overflowWarning: Boolean = true,
     var position: HudPositionData = HudPositionData(8, 150),
-)
+) {
+    fun prepareAfterLoad() {
+        compactAt = compactAt.coerceIn(1L, 1_000_000_000_000L)
+        position = sanitizePosition(position)
+    }
+}
 
 internal data class RareSackSettings(
     var enabled: Boolean = false,
     var position: HudPositionData = HudPositionData(8, 550),
-)
+) {
+    fun prepareAfterLoad() {
+        position = sanitizePosition(position)
+    }
+}
 
 /** Positive sack events only; never infer gains from a cached sack total. */
 internal class RareSackTracker {
@@ -126,6 +135,26 @@ internal data class GrindingSettingsData(
         GrindingMaterial.TUNGSTEN -> tungsten
         GrindingMaterial.JEWELS -> jewels
     }
+    fun prepareAfterLoad() {
+        GrindingMaterial.entries.forEach { material ->
+            val fallback = GrindingWidgetSettings(
+                compactAt = material.defaultThreshold,
+                position = HudPositionData(8, 150 + material.ordinal * 50),
+            )
+            val widget = normalize(get(material), fallback)
+            widget.prepareAfterLoad()
+            when (material) {
+                GrindingMaterial.GOLD -> gold = widget
+                GrindingMaterial.DIAMOND -> diamond = widget
+                GrindingMaterial.MITHRIL -> mithril = widget
+                GrindingMaterial.TITANIUM -> titanium = widget
+                GrindingMaterial.UMBER -> umber = widget
+                GrindingMaterial.TUNGSTEN -> tungsten = widget
+                GrindingMaterial.JEWELS -> jewels = widget
+            }
+        }
+        rareSacks = normalize(rareSacks, RareSackSettings()).also { it.prepareAfterLoad() }
+    }
 }
 
 /** One saved tracker: [total] is raw sack-equivalent units, [eventTotal] only used by powder. */
@@ -177,7 +206,13 @@ internal class GrindingTracker(val material: GrindingMaterial) {
 
     fun tick(now: Long) {
         // Keep the clock behind uncommitted changes so accepted gains retain their actual time.
-        while (pending.isNotEmpty() && now - pending.first().time >= RECONCILE_MS) {
+        commitPending(now, force = false)
+        advance(pending.firstOrNull()?.time?.coerceAtMost(now) ?: now)
+        rate.update(totalRaw.toDouble(), activeMillis)
+    }
+
+    private fun commitPending(now: Long, force: Boolean) {
+        while (pending.isNotEmpty() && (force || now - pending.first().time >= RECONCILE_MS)) {
             val gain = pending.removeFirst()
             advance(gain.time)
             lastActivityAt = gain.time
@@ -185,8 +220,6 @@ internal class GrindingTracker(val material: GrindingMaterial) {
             latestCommittedAt = gain.time
             totalRaw += gain.amount
         }
-        advance(pending.firstOrNull()?.time?.coerceAtMost(now) ?: now)
-        rate.update(totalRaw.toDouble(), activeMillis)
     }
 
     private fun advance(now: Long) {
@@ -245,11 +278,17 @@ internal class GrindingTracker(val material: GrindingMaterial) {
         val seconds = activeMillis / 1_000L
         return String.format(Locale.US, "%02d:%02d:%02d", seconds / 3_600, seconds / 60 % 60, seconds % 60)
     }
-    fun suspend(now: Long) { tick(now); pending.clear(); lastGain = null; lastActivityAt = null }
+    fun suspend(now: Long) {
+        commitPending(now, force = true)
+        advance(now)
+        rate.update(totalRaw.toDouble(), activeMillis)
+        lastGain = null
+        lastActivityAt = null
+    }
     /** Reloads saved totals; the rate window restarts so the first hourly value is not inflated. */
     fun restore(total: Long, active: Long) {
-        totalRaw = total
-        activeMillis = active
+        totalRaw = total.coerceAtLeast(0L)
+        activeMillis = active.coerceAtLeast(0L)
         rate.reset()
     }
     fun reset() {

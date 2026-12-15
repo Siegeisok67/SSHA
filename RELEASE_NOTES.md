@@ -1,3 +1,24 @@
+# SSHA 1.6.0 — Tracker, persistence, settings, and update fixes
+
+- **HOTM tracking.** Non-selector tier rows no longer affect tier reads. Stale menu lore with higher remaining XP no longer rewinds progress or double-counts XP. `HOTM Exp` reward chat is recognized, and only reward chat while tracking is enabled in a mining area changes session rates. Commissions that return as `DONE` after a gap count once. Leaving the mining area or disabling rates now always suspends tracking and clears the menu baseline. Claimed silent menus that disappear are released and reported. Pickaxe readiness ignores stale `Available` rows until a cooldown row is seen, and malformed or overflowing cooldown values are rejected.
+- **Grinding and powder.** Pending material gains commit before a tracker suspends. Powder chest drops, mining drops, pending chest rewards, and crafted counts persist across restarts and profile switches. `GEMSTONE_POWDER` is excluded from Bazaar valuation so it is not reported as missing. Pending powder flushes once before pause or reset, and older timestamps cannot move activity backward. HOTM session stats reset only on an actual profile switch, not on the first join. Colored chat rewards parse correctly, and reset buttons save immediately.
+- **Settings and persistence.** Config writes are atomic and leave no temporary file. Corrupt or unreadable configs are moved to a backup; if that backup fails, autosave is blocked to protect the file. Loaded settings sanitize null nested configs, invalid tier/XP ranges, negative counters, non-finite work, duplicate commissions, positions, and saved tracker values.
+- **Updates and menu.** Release checks fail on missing or invalid assets, download URLs, or SHA-256 digests instead of reporting up to date. Stale pending update state is cleared when a check starts or fails. The About install button is clickable only when an update can be installed, shows **Restart to Finish** after a verified download, and its hit boxes match the rendered buttons. Reset Hourly Average saves, and manual earned XP tolerates invalid stored progress. Mixin failure is now marked required.
+
+## Release artifact
+
+`build/libs/ssha_1.6.0.jar`. GitHub automatically prepares the source archive when a release is published.
+
+SHA256 `ssha_1.6.0.jar`: `7eb7c5c412c4dacc0897cc929e15ed2cd0d469d2bc8b9b351646a0bdafe3e8bf`
+
+Requires Minecraft 26.2, Java 25, Fabric Loader/API/Language Kotlin and compatible SkyHanni 9.0.0+.
+
+## Limits
+
+Not yet verified in Minecraft. The new parsing, menu release, save recovery, and update validation paths are covered by unit tests, but live Hypixel messages, menu timing, and in-game button behavior still need confirmation.
+
+---
+
 # SSHA 1.5.19 — Cole Profit Tracker and safer HOTM reads
 
 - **Cole Profit Tracker.** Enable the separate widget in Grinding to count Refined Mineral and Glossy Gemstone sack additions during mining and estimate their session coin value at current Bazaar instant-sell prices. Missing prices are marked partial. It starts disabled and resets on profile change or by its Reset Session button. Mixed sack removals are not treated as mining drops.

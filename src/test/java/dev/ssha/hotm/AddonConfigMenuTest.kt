@@ -90,10 +90,19 @@ class AddonConfigMenuTest {
     }
 
     @Test
+    fun `about restart action runs the injected restart flow`() {
+        var restarts = 0
+        AddonMenuConfig(AddonSettingsData(), {}, {}, {}, {}, {}, {}, restartGame = { restarts++ })
+        SshaUpdateMenu.onRestart()
+        assertEquals(1, restarts)
+    }
+
+    @Test
     fun `version header shows SkyHanni-style big text states`() {
         SshaUpdateMenu.checking = false
         SshaUpdateMenu.installed = "1.4.7"
         SshaUpdateMenu.latest = null
+        SshaUpdateMenu.installable = false
         assertEquals("§f1.4.7", SshaUpdateMenu.versionText())
         assertEquals("Check for Updates", SshaUpdateMenu.primaryLabel())
         assertEquals("Check for Updates", SshaUpdateMenu.checkLabel())
@@ -101,10 +110,15 @@ class AddonConfigMenuTest {
         SshaUpdateMenu.latest = "9.9.9"
         assertTrue(SshaUpdateMenu.hasUpdate())
         assertEquals("§c1.4.7➜ §a9.9.9", SshaUpdateMenu.versionText())
+        assertFalse(SshaUpdateMenu.canInstall())
+        assertEquals("Restart to Finish", SshaUpdateMenu.primaryLabel())
+        SshaUpdateMenu.installable = true
+        assertTrue(SshaUpdateMenu.canInstall())
         assertEquals("Install Update", SshaUpdateMenu.primaryLabel())
         assertEquals("Check for Updates", SshaUpdateMenu.checkLabel())
         SshaUpdateMenu.latest = "1.4.7"
         assertFalse(SshaUpdateMenu.hasUpdate())
+        assertFalse(SshaUpdateMenu.canInstall())
         assertEquals("§a1.4.7", SshaUpdateMenu.versionText())
         assertEquals("Up to date", SshaUpdateMenu.primaryLabel())
         SshaUpdateMenu.checking = true
@@ -113,6 +127,17 @@ class AddonConfigMenuTest {
         assertEquals("Checking…", SshaUpdateMenu.checkLabel())
         SshaUpdateMenu.checking = false
         SshaUpdateMenu.latest = null
+        SshaUpdateMenu.installable = false
+    }
+
+    @Test
+    fun `manual earned xp is safe with invalid stored tier and remaining values`() {
+        val invalid = AddonSettingsData(hotmTier = 11, xpToNextTier = 50_000L)
+        assertEquals("0", AddonMenuConfig(invalid, {}, {}, {}, {}, {}, {}).mining.widget.earnedXp)
+        val over = AddonSettingsData(hotmTier = 6, xpToNextTier = 999_999L)
+        assertEquals("0", AddonMenuConfig(over, {}, {}, {}, {}, {}, {}).mining.widget.earnedXp)
+        val under = AddonSettingsData(hotmTier = 6, xpToNextTier = -10L)
+        assertEquals("150000", AddonMenuConfig(under, {}, {}, {}, {}, {}, {}).mining.widget.earnedXp)
     }
 
     @Test

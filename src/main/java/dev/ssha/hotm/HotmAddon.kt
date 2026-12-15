@@ -25,13 +25,15 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.world.inventory.ContainerInput
-import net.minecraft.world.item.Items
 import org.slf4j.LoggerFactory
 import moe.nea.libautoupdate.CurrentVersion
 import moe.nea.libautoupdate.PotentialUpdate
 import moe.nea.libautoupdate.UpdateContext
 import moe.nea.libautoupdate.UpdateTarget
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -59,7 +61,6 @@ class HotmAddon : ClientModInitializer {
     private var updateInstallInProgress = false
     private var loginUpdateChecked = false
     private var lastKnownLatestVersion: String? = null
-    private var lastRateEnabled = true
     private var commissionsWasActive = false
     // The silent-read menu after we turned to page 2 for tier 5+ XP; null until that turn happens.
     private var pageTurnedFrom: List<Pair<String, List<String>>>? = null
@@ -67,6 +68,7 @@ class HotmAddon : ClientModInitializer {
     private var lastPlayerPosition: net.minecraft.world.phys.Vec3? = null
     private var stationarySince = 0L
     private var moving = false
+    private var xpWasTracked = false
 
     private companion object {
         const val PAGE_LOAD_MS = 1_500L
@@ -108,7 +110,6 @@ class HotmAddon : ClientModInitializer {
             AddonSettings.data.hotmXpMeasuredMillis = xpRateTracker.measurementMillis
             if (::grindingIntegration.isInitialized) grindingIntegration.persistTrackers(AddonSettings.data)
         }
-        lastRateEnabled = AddonSettings.data.rateEnabled
         hudIntegration = HotmHudIntegration({ AddonSettings.data }, { AddonSettings.save() }, ::hudLines, rateTracker::estimates)
         hudIntegration.register()
         grindingIntegration = GrindingIntegration({ AddonSettings.data }, { AddonSettings.save() }, ::nowMillis,
@@ -172,9 +173,7 @@ class HotmAddon : ClientModInitializer {
             pickaxeResetTracker.observe(TabWidget.PICKAXE_COOLDOWN.lines.map { it.string }, now)) showPickaxeReset()
         if (settingsRequested) {
             settingsRequested = false
-            SshaUpdateMenu.installed = installedVersion()
-            SshaUpdateMenu.latest = lastKnownLatestVersion
-            SshaUpdateMenu.checking = updateCheckInProgress
+            syncUpdateMenu()
             AddonConfigMenu.open(AddonSettings.data, { AddonSettings.save() },
                 moveWidget = { hudIntegration.requestEditor() }, resetPosition = { hudIntegration.resetPosition() },
                 resetRate = { rateTracker.reset(); xpRateTracker.reset(); commissionsWasActive = false }, recheck = { requestRecheck(minecraft) },
@@ -183,17 +182,13 @@ class HotmAddon : ClientModInitializer {
                 resetPowderPosition = grindingIntegration::resetPowderPosition, resetPowder = grindingIntegration::resetPowder,
                 checkForUpdates = ::checkForUpdates, resetAllGrinding = grindingIntegration::resetAllSaved,
                 installUpdate = ::installAvailableUpdate,
+                restartGame = ::closeGameForRestart,
                 moveRare = grindingIntegration::moveRareSacks,
                 resetRarePosition = grindingIntegration::resetRareSacksPosition,
                 resetRare = grindingIntegration::resetRareSacks)
         }
-        if (AddonSettings.data.rateEnabled != lastRateEnabled) {
-            rateTracker.suspend(now)
-            lastRateEnabled = AddonSettings.data.rateEnabled
-            xpRateTracker.reset()
-        }
         if (minecraft.player == null || !MiningArea.current() || !AddonSettings.data.rateEnabled) {
-            if (commissionsWasActive) rateTracker.suspend(now)
+            rateTracker.suspend(now)
             commissionsWasActive = false
         } else if (TabWidget.COMMISSIONS.isActive) {
             rateTracker.observe(TabWidget.COMMISSIONS.lines.map { it.string }, now)
@@ -205,9 +200,12 @@ class HotmAddon : ClientModInitializer {
             rateTracker.tick(now)
         }
         val xpEligible = minecraft.player != null && MiningArea.current() && AddonSettings.data.rateEnabled
-        if (xpEligible && !rateTracker.isPaused(now)) xpRateTracker.start(now)
+        if (!xpEligible && xpWasTracked) xpRateTracker.clearBaseline()
+        xpWasTracked = xpEligible
+        val xpTracking = xpEligible && !rateTracker.isPaused(now)
+        if (xpTracking) xpRateTracker.start(now)
         // Paused commission time must not count toward the XP/h denominator, or the average drifts down.
-        xpRateTracker.tick(now, xpEligible && !rateTracker.isPaused(now))
+        xpRateTracker.tick(now, xpTracking)
         val commissions = HotmProgress.activeCommissions(
             if (TabWidget.COMMISSIONS.isActive) TabWidget.COMMISSIONS.lines.map { it.string } else emptyList(),
         )
@@ -291,6 +289,10 @@ class HotmAddon : ClientModInitializer {
                 }
             }
         }
+        val hotmMenuOpen = container != null && HotmProgress.isHotmInventoryTitle(container.title.string)
+        if (!hotmMenuOpen && hiddenMenu == null && autoRefresh.releaseClaimedMenu()) {
+            reportUserRead(null, "SSHA did not finish reading the HOTM menu.")
+        }
         // Keep ownership long enough to claim a server menu that arrives late, then report a true timeout.
         if (autoRefresh.expire(now, READ_OWNERSHIP_MS)) {
             reportUserRead(null, "SSHA did not receive the HOTM menu in time.")
@@ -336,6 +338,9 @@ class HotmAddon : ClientModInitializer {
             return
         }
         pendingUpdate = null
+        lastKnownLatestVersion = null
+        SshaUpdateMenu.latest = null
+        SshaUpdateMenu.installable = false
         updateCheckInProgress = true
         SshaUpdateMenu.checking = true
         if (!quiet) {
@@ -346,6 +351,8 @@ class HotmAddon : ClientModInitializer {
         val future = runCatching { context.checkUpdate("full").orTimeout(20, TimeUnit.SECONDS) }.getOrElse { failure ->
             updateCheckInProgress = false
             SshaUpdateMenu.checking = false
+            SshaUpdateMenu.latest = null
+            SshaUpdateMenu.installable = false
             logger.warn("SSHA update check failed to start", failure)
             if (!quiet) notify("§cSSHA update check could not start. You can download releases manually from GitHub.")
             return
@@ -354,6 +361,10 @@ class HotmAddon : ClientModInitializer {
             updateCheckInProgress = false
             SshaUpdateMenu.checking = false
             if (error != null) {
+                pendingUpdate = null
+                lastKnownLatestVersion = null
+                SshaUpdateMenu.latest = null
+                SshaUpdateMenu.installable = false
                 logger.warn("SSHA update check failed", error)
                 if (!quiet) {
                     updateBanner.show(nowMillis(), "SSHA update check failed", "Installed version unchanged. Try again later.", UpdateStatusBanner.RED)
@@ -365,6 +376,7 @@ class HotmAddon : ClientModInitializer {
                 pendingUpdate = null
                 lastKnownLatestVersion = installedVersion()
                 SshaUpdateMenu.latest = lastKnownLatestVersion
+                SshaUpdateMenu.installable = false
                 if (!quiet) {
                     updateBanner.show(nowMillis(), "SSHA ${installedVersion()} is up to date", "No newer verified stable release.", UpdateStatusBanner.GREEN)
                     notify("§aSSHA is up to date, or no verified stable JAR release is available.")
@@ -374,6 +386,7 @@ class HotmAddon : ClientModInitializer {
             pendingUpdate = update
             lastKnownLatestVersion = targetVersion(update)
             SshaUpdateMenu.latest = lastKnownLatestVersion
+            SshaUpdateMenu.installable = true
             updateBanner.show(nowMillis(), "SSHA ${installedVersion()} → ${targetVersion(update)} available",
                 "Click the chat message to install, or download manually.", UpdateStatusBanner.YELLOW)
             // Checks only check: installs always go through the chat prompt, never silently.
@@ -403,6 +416,9 @@ class HotmAddon : ClientModInitializer {
         }
         if (!isNewerRelease(update.update.versionNumber?.asString ?: "", installedVersion())) {
             pendingUpdate = null
+            lastKnownLatestVersion = installedVersion()
+            SshaUpdateMenu.latest = lastKnownLatestVersion
+            SshaUpdateMenu.installable = false
             notify("§eThat release is no longer newer. Check for updates again.")
             return
         }
@@ -423,6 +439,7 @@ class HotmAddon : ClientModInitializer {
                 notify("§cSSHA update could not be installed. The current version remains active; try the GitHub release page.")
             } else {
                 pendingUpdate = null
+                SshaUpdateMenu.installable = false
                 updateBanner.show(nowMillis(), "SSHA ${targetVersion(update)} is ready", "Restart Minecraft to finish installing.", UpdateStatusBanner.GREEN)
                 notify("§aSSHA update downloaded and verified. Exit Minecraft to install it, then relaunch from your launcher.")
                 SshaChat.clickable(
@@ -433,6 +450,13 @@ class HotmAddon : ClientModInitializer {
                 )
             }
         } }
+    }
+
+    private fun syncUpdateMenu() {
+        SshaUpdateMenu.installed = installedVersion()
+        SshaUpdateMenu.latest = lastKnownLatestVersion
+        SshaUpdateMenu.checking = updateCheckInProgress
+        SshaUpdateMenu.installable = pendingUpdate?.isUpdateAvailable == true
     }
 
     private fun targetVersion(update: PotentialUpdate): String =
@@ -501,24 +525,26 @@ class HotmAddon : ClientModInitializer {
 
     internal fun receiveHotmMessage(message: String, now: Long, data: AddonSettingsData,
         claiming: Boolean, inMiningArea: Boolean, save: () -> Unit) {
-        val completion = data.rateEnabled && inMiningArea && rateTracker.completionMessage(message, now)
+        val tracking = data.rateEnabled && inMiningArea
+        val completion = tracking && rateTracker.completionMessage(message, now)
         if (completion) xpRateTracker.completion(now)
-        xpRateTracker.tick(now, data.rateEnabled && inMiningArea)
+        xpRateTracker.tick(now, tracking && !rateTracker.isPaused(now))
         if (xpRateTracker.chat(
                 message, now, data.commissionXp, claiming = claiming,
+                track = tracking,
             )) {
             xpRateTracker.lastReward?.let { reward ->
                 if (!data.manualProgress) {
                     data.applyLiveReward(reward)
                     save()
                 }
-                rateTracker.rewardActivity(now, completion)
+                if (tracking) rateTracker.rewardActivity(now, completion)
             }
         }
     }
 
     private fun nextPageSlotOf(menu: AbstractContainerScreen<*>) = menu.menu.slots.firstOrNull {
-        !it.item.isEmpty && (HotmProgress.isNextPageItemName(it.item.hoverName.string) || it.item.item == Items.ARROW)
+        !it.item.isEmpty && HotmProgress.isNextPageItemName(it.item.hoverName.string)
     }
 
     /** Tier 5+ needs page 2 for XP, and this menu has no Next Page arrow to get there. Finish now rather than hold the menu for the timeout. */
@@ -566,7 +592,13 @@ class HotmAddon : ClientModInitializer {
     }
 
     private fun applyObservation(observation: HotmProgress.Observation) {
-        val reconciled = if (!AddonSettings.data.manualProgress) xpRateTracker.observation(observation, nowMillis()) else observation
+        val tracking = !AddonSettings.data.manualProgress && AddonSettings.data.rateEnabled && MiningArea.current()
+        val reconciled = if (tracking) {
+            xpRateTracker.observation(observation, nowMillis())
+        } else {
+            xpRateTracker.clearBaseline()
+            observation
+        }
         if (AddonSettings.data.applyAutomaticObservation(reconciled, System.currentTimeMillis())) AddonSettings.save()
     }
 
@@ -581,6 +613,7 @@ class HotmAddon : ClientModInitializer {
         val command = LiteralArgumentBuilder.literal<FabricClientCommandSource>("ssha")
         val runAuto: () -> Unit = {
             settings().resumeAutomaticProgress()
+            xpRateTracker.clearBaseline()
             saveSettings()
             userReadPending = true
             readHotm()
@@ -742,15 +775,20 @@ class HotmAddon : ClientModInitializer {
         AddonSettings.data.resumeAutomaticProgress()
         xpRateTracker.clearBaseline()
         AddonSettings.data.activeCommissions = emptyList()
-        rateTracker.suspend(nowMillis())
+        val time = nowMillis()
+        rateTracker.suspend(time)
         commissionsWasActive = false
         lastHoveredTooltip = emptyList()
         lastHotmMenu = emptyList()
         val screen = minecraft.gui.screen() as? AbstractContainerScreen<*>
         if (screen != null && HotmProgress.isHotmInventoryTitle(screen.title.string)) {
-            recordMenu(menuItems(screen))?.let(::applyObservation)
+            val observation = recordMenu(menuItems(screen))
+            observation?.let(::applyObservation)
+            userReadPending = true
+            reportUserRead(observation)
         } else {
-            minecraft.player?.connection?.sendCommand("hotm")
+            userReadPending = true
+            autoRefresh.request(time, 0L)
         }
         AddonSettings.save()
     }
@@ -762,6 +800,16 @@ class HotmAddon : ClientModInitializer {
         nowMillis(),
         xpRateTracker,
     )
+}
+
+internal fun <T : Any> normalize(value: T?, fallback: T): T = value ?: fallback
+
+internal fun sanitizePosition(value: HudPositionData?): HudPositionData {
+    val position = value ?: HudPositionData()
+    position.x = position.x.coerceIn(-100_000, 100_000)
+    position.y = position.y.coerceIn(-100_000, 100_000)
+    position.scale = position.scale.takeIf { it.isFinite() }?.coerceIn(0.25f, 5f) ?: 1f
+    return position
 }
 
 internal data class AddonSettingsData(
@@ -837,16 +885,35 @@ internal data class AddonSettingsData(
     }
 
     fun prepareAfterLoad() {
-        GrindingMaterial.entries.forEach { material ->
-            grinding[material].compactAt = grinding[material].compactAt.coerceIn(1L, 1_000_000_000_000L)
-        }
-        if (eventAttributionVersion < 1) { extraEventXp = 0L; eventAttributionVersion = 1 }
-        commissionXp = commissionXp.coerceAtLeast(1L)
-        pendingCommissionCompletions = pendingCommissionCompletions.coerceIn(0, 100)
         if (progressFormatVersion < 1) {
             // Old captures mixed unrelated menu items. Keep preferences, not unreliable progress.
             resumeAutomaticProgress()
             progressFormatVersion = 1
+        }
+        hudPosition = sanitizePosition(hudPosition)
+        grinding = normalize(grinding, GrindingSettingsData()).also { it.prepareAfterLoad() }
+        powder = normalize(powder, PowderSettingsData()).also { it.prepareAfterLoad() }
+        savedTrackers = sanitizeSavedTrackers(savedTrackers)
+        if (eventAttributionVersion < 1) { extraEventXp = 0L; eventAttributionVersion = 1 }
+        extraEventXp = extraEventXp.coerceAtLeast(0L)
+        commissionXp = commissionXp.coerceIn(1L, 1_000_000_000L)
+        pendingCommissionCompletions = pendingCommissionCompletions.coerceIn(0, 100)
+        lastCommissionCompletionAtMs = lastCommissionCompletionAtMs.coerceAtLeast(0L)
+        commissionsCompleted = commissionsCompleted.coerceAtLeast(0L)
+        commissionActiveMillis = commissionActiveMillis.coerceAtLeast(0L)
+        commissionWork = commissionWork.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        hotmXpObserved = hotmXpObserved.coerceAtLeast(0L)
+        hotmXpMeasuredMillis = hotmXpMeasuredMillis.coerceAtLeast(0L)
+        activeCommissions = normalize(activeCommissions, emptyList<String>()).filterIsInstance<String>().distinct()
+        val tier = hotmTier
+        when {
+            tier == null -> xpToNextTier = xpToNextTier?.coerceIn(0L, HotmProgress.MAX_XP_TO_NEXT_TIER)
+            tier !in 1..10 -> { hotmTier = null; xpToNextTier = null }
+            tier == 10 -> xpToNextTier = 0L
+            else -> {
+                val required = HotmProgress.manualObservation(tier, 0L).xpToNextTier ?: HotmProgress.MAX_XP_TO_NEXT_TIER
+                xpToNextTier = xpToNextTier?.coerceIn(0L, required)
+            }
         }
     }
 
@@ -856,6 +923,24 @@ internal data class AddonSettingsData(
     }
 }
 
+private fun sanitizeSavedTrackers(raw: Map<String, Map<String, SavedTracker?>?>?): MutableMap<String, MutableMap<String, SavedTracker>> {
+    val result = mutableMapOf<String, MutableMap<String, SavedTracker>>()
+    raw?.forEach { (profileName, trackers) ->
+        if (profileName.isEmpty() || trackers == null) return@forEach
+        val clean = mutableMapOf<String, SavedTracker>()
+        trackers.forEach { (key, saved) ->
+            if (key.isEmpty() || saved == null) return@forEach
+            clean[key] = SavedTracker(
+                saved.total.coerceAtLeast(0L),
+                saved.eventTotal.coerceAtLeast(0L),
+                saved.activeMillis.coerceAtLeast(0L),
+            )
+        }
+        result[profileName] = clean
+    }
+    return result
+}
+
 private object AddonSettings {
     private val logger = LoggerFactory.getLogger("SSHA HOTM Tracker")
     private val gson = GsonBuilder().setPrettyPrinting().create()
@@ -863,27 +948,70 @@ private object AddonSettings {
     var data = AddonSettingsData(progressFormatVersion = 1)
     // Copies live session stats into [data] before each write.
     var beforeSave: () -> Unit = {}
+    private var saveBlocked = false
 
     fun load() {
         if (!file.exists()) return
         try {
-            gson.fromJson(file.readText(), AddonSettingsData::class.java)?.let { loaded ->
-                data = loaded
-                data.prepareAfterLoad()
+            val loaded = gson.fromJson(file.readText(), AddonSettingsData::class.java)
+            if (loaded == null) {
+                saveBlocked = backupCorruptSettings(file) == null
+                return
             }
+            loaded.prepareAfterLoad()
+            data = loaded
+            saveBlocked = false
         } catch (exception: Exception) {
             logger.error("Could not load HOTM tracker settings from {}", file.absolutePath, exception)
+            saveBlocked = backupCorruptSettings(file) == null
         }
     }
 
     fun save() {
+        if (saveBlocked) {
+            logger.warn("Skipping HOTM tracker settings save because the config backup failed: {}", file.absolutePath)
+            return
+        }
         try {
             beforeSave()
             checkNotNull(file.parentFile).mkdirs()
-            file.writeText(gson.toJson(data))
+            saveTextAtomically(file, gson.toJson(data))
         } catch (exception: Exception) {
             logger.error("Could not save HOTM tracker settings to {}", file.absolutePath, exception)
         }
+    }
+}
+
+internal fun saveTextAtomically(file: File, content: String) {
+    val parent = file.absoluteFile.parentFile ?: throw IllegalArgumentException("File has no parent directory: $file")
+    parent.mkdirs()
+    val temp = File(parent, "${file.name}.tmp")
+    try {
+        temp.writeText(content)
+        try {
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        if (temp.exists()) temp.delete()
+    }
+}
+
+internal fun backupCorruptSettings(file: File): File? {
+    if (!file.exists()) return null
+    val parent = file.absoluteFile.parentFile ?: return null
+    val stamp = System.currentTimeMillis()
+    var backup = File(parent, "${file.name}.corrupt-$stamp")
+    var suffix = 1
+    while (backup.exists()) {
+        backup = File(parent, "${file.name}.corrupt-$stamp-${suffix++}")
+    }
+    return try {
+        Files.move(file.toPath(), backup.toPath())
+        backup
+    } catch (_: Exception) {
+        null
     }
 }
 

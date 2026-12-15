@@ -37,9 +37,18 @@ internal class PowderAccounting {
         if (type in rewardEvents) eventUntil = now + 5_000L
     }
 
-    fun drain(now: Long, includeCommissions: Boolean, accept: (Gain, Long) -> Unit) {
+    fun drain(now: Long, includeCommissions: Boolean, accept: (Gain, Long) -> Unit) =
+        drain(now, includeCommissions, accept, force = false)
+
+    /** Flush already-observed deltas before a tracker pauses or resets, so they are not lost. */
+    fun settle(now: Long, includeCommissions: Boolean, accept: (Gain, Long) -> Unit) {
+        drain(now, includeCommissions, accept, force = true)
+        reset()
+    }
+
+    private fun drain(now: Long, includeCommissions: Boolean, accept: (Gain, Long) -> Unit, force: Boolean) {
         // The server may send powder totals before the reward text. Briefly wait for both.
-        while (pending.isNotEmpty() && now - pending.first().at >= 1_000L) {
+        while (pending.isNotEmpty() && (force || now - pending.first().at >= 1_000L)) {
             val delta = pending.removeFirst()
             var remaining = delta.amount
             var commission = 0L

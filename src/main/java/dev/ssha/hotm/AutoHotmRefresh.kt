@@ -11,7 +11,7 @@ internal class AutoHotmRefresh(
     private val staleMs: Long = 60_000L,
 ) {
     companion object {
-        private val rewardPattern = Regex("(?i)commission rewards?|hotm experience|hotm xp|heart of the mountain experience")
+        private val rewardPattern = Regex("(?i)commission rewards?|(?:hotm|heart of the mountain)\\s+(?:experience|exp|xp)\\b")
 
         /** Claim-time reward text only. "Commission Complete! Visit the King..." is not a reward. */
         fun isRewardMessage(text: String): Boolean =
@@ -107,6 +107,16 @@ internal class AutoHotmRefresh(
     /** A page turn belongs to the same menu lifetime; never extend the close deadline. */
     fun restartWait(now: Long) {
         if (awaitingSince != null && claimedAt == null) awaitingSince = now
+    }
+
+    /** Release ownership if a claimed HOTM screen disappears before menuOpened() finishes it. */
+    fun releaseClaimedMenu(): Boolean {
+        if (!activeRead || !menuClaimed) return false
+        awaitingSince = null
+        claimedAt = null
+        activeRead = false
+        menuClaimed = false
+        return true
     }
 
     /** True while a read we sent is still waiting for its menu. */

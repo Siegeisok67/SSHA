@@ -28,14 +28,18 @@ internal class SshaReleaseUpdateSource : JsonUpdateSource() {
         val tag = release.tagName ?: return null
         val version = releaseVersion(tag) ?: return null
         val expectedAsset = "ssha_${version.joinToString(".")}.jar"
-        val asset = release.assets?.firstOrNull { it.name == expectedAsset } ?: return null
-        val download = asset.browserDownloadUrl ?: return null
-        if (!isOfficialAssetUrl(download, tag, expectedAsset)) return null
+        val asset = release.assets?.firstOrNull { it.name == expectedAsset }
+            ?: throw IllegalStateException("Release $tag has no $expectedAsset asset.")
+        val download = asset.browserDownloadUrl
+            ?: throw IllegalStateException("Release $tag asset $expectedAsset has no download URL.")
+        if (!isOfficialAssetUrl(download, tag, expectedAsset)) {
+            throw IllegalStateException("Release $tag asset $expectedAsset is not the official GitHub download URL.")
+        }
         val sha256 = asset.digest
             ?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
             ?.substringAfter(':')
             ?.takeIf { it.matches(Regex("(?i)[0-9a-f]{64}")) }
-            ?: return null
+            ?: throw IllegalStateException("Release $tag asset $expectedAsset has no valid SHA-256 digest.")
 
         return UpdateData(
             release.name?.takeIf(String::isNotBlank) ?: tag,

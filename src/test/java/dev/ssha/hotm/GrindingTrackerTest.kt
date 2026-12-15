@@ -135,6 +135,47 @@ class GrindingTrackerTest {
     }
 
     @Test
+    fun `suspend commits pending material gains before clearing activity`() {
+        val tracker = GrindingTracker(GrindingMaterial.GOLD)
+        tracker.changes(mapOf("GOLD_INGOT" to 160L, "ENCHANTED_GOLD" to 1L), 1_000L)
+        assertEquals(0L, tracker.totalRaw)
+        tracker.suspend(1_500L)
+        assertEquals(320L, tracker.totalRaw)
+        assertEquals(500L, tracker.activeMillis)
+        assertTrue(tracker.paused(1_500L))
+        assertTrue(tracker.paused(100_000L))
+    }
+
+    @Test
+    fun `powder suspend commits pending material gain and credits its active time`() {
+        val tracker = MithrilPowderTracker()
+        tracker.sack(mapOf("ENCHANTED_MITHRIL" to 1L), 1_000L, incompleteRemovals = false)
+        tracker.suspend(1_500L)
+        assertEquals(160L, tracker.mithrilRaw)
+        assertEquals(500L, tracker.activeMillis)
+        assertTrue(tracker.paused(1_500L))
+    }
+
+    @Test
+    fun `powder valuation excludes gemstone powder currency from missing prices`() {
+        val tracker = MithrilPowderTracker()
+        tracker.eventDrop("GEMSTONE_POWDER", 150L, 0L)
+        tracker.inventory("PREHISTORIC_EGG", 2L, 0L, eventDrop = true)
+        tracker.tick(1_000L)
+        val value = tracker.valuation { id -> if (id == "PREHISTORIC_EGG") 500.0 else null }
+        assertEquals(1_000.0, value.coins, 0.0001)
+        assertTrue(value.missing.isEmpty())
+    }
+
+    @Test
+    fun `chest reward parsing strips colors before matching reward lines`() {
+        assertEquals("PREHISTORIC_EGG" to 2L, GrindingIntegration.parsePowderChestReward("    §6Prehistoric Egg §7x§e2"))
+        assertEquals("PREHISTORIC_EGG" to 2L, GrindingIntegration.parsePowderChestReward("§7    Prehistoric Egg x2"))
+        assertEquals("GEMSTONE_POWDER" to 150L, GrindingIntegration.parsePowderChestReward("    §dGemstone Powder §7x§9150"))
+        assertNull(GrindingIntegration.parsePowderChestReward("    §6HOTM Experience"))
+    }
+
+    @Test
     fun `chest reward parsing only accepts known event rewards`() {
         assertEquals("PREHISTORIC_EGG" to 2L, GrindingIntegration.parsePowderChestReward("    Prehistoric Egg x2"))
         assertEquals("GEMSTONE_POWDER" to 150L, GrindingIntegration.parsePowderChestReward("    Gemstone Powder x150"))

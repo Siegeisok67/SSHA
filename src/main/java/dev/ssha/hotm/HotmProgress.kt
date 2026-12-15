@@ -4,6 +4,7 @@ import java.util.Locale
 
 /** HOTM arithmetic and text parsing for client-visible game data. */
 object HotmProgress {
+    internal const val MAX_XP_TO_NEXT_TIER = 400_000L
     private const val TIER_NUMBER = "(10|[1-9]|VIII|VII|VI|IV|IX|III|II|V|X|I)"
     // The Heart of the Mountain item's first lore line is its own level out of 10 (SkyHanni reads the same line).
     private val coreLevelPattern = Regex("(?i)^Level\\s+(10|[1-9])/10$")
@@ -125,12 +126,9 @@ object HotmProgress {
     }
 
     fun readMenuObservation(items: List<Pair<String, List<String>>>): Observation? {
-        val highestUnlockedTier = items.mapNotNull { (name, lore) ->
-            itemTier(name)?.takeIf { lore.any { it.cleanText().equals("UNLOCKED", ignoreCase = true) } }
-        }.maxOrNull()
         // Bare "Tier N" / "HOTM N" selector rows are tier ground truth. "Heart of the
         // Mountain N" rows are perk-style entries, not selectors, and never anchor the tier.
-        val selectorUnlockedTier = items.mapNotNull { (name, lore) ->
+        val unlockedSelectorTier = items.mapNotNull { (name, lore) ->
             itemTier(name)?.takeIf {
                 isTierSelectorRow(name) && lore.any { it.cleanText().equals("UNLOCKED", ignoreCase = true) }
             }
@@ -138,22 +136,23 @@ object HotmProgress {
         val observations = items.mapNotNull { (name, lore) ->
             val candidate = readItemObservation(name, lore) ?: return@mapNotNull null
             // Higher locked icons describe future goals, not the player's current tier.
-            if (highestUnlockedTier != null && itemTier(name) != null && candidate.tier != highestUnlockedTier) null
+            if (unlockedSelectorTier != null && itemTier(name) != null && candidate.tier != unlockedSelectorTier) null
             // The summary item's own level line can read one high while a display buff
             // (e.g. Blue Goblin Egg) is active. Selector rows are ground truth: keep the
             // summary XP, but never let it outrank the unlocked selectors.
-            else if (selectorUnlockedTier != null && candidate.tier != null && candidate.tier != selectorUnlockedTier &&
+            else if (unlockedSelectorTier != null && candidate.tier != null && candidate.tier != unlockedSelectorTier &&
                 name.cleanText().equals("Heart of the Mountain", ignoreCase = true)
-            ) candidate.copy(tier = selectorUnlockedTier)
+            ) candidate.copy(tier = unlockedSelectorTier)
             else candidate
         }
         val complete = observations.filter { it.tier != null && it.xpToNextTier != null }.distinct()
         if (complete.size == 1) return complete.single()
         if (complete.size > 1) return null
-        if (highestUnlockedTier != null) return Observation(highestUnlockedTier, if (highestUnlockedTier == 10) 0L else null)
+        if (unlockedSelectorTier != null) return Observation(unlockedSelectorTier, if (unlockedSelectorTier == 10) 0L else null)
         // No unlocked rows yet: only the nearest locked progress target can be current.
         val lockedProgress = items.filter { (name, lore) ->
-            itemTier(name) != null && lore.any { it.cleanText().equals("LOCKED", ignoreCase = true) }
+            itemTier(name) != null && isTierSelectorRow(name) &&
+                lore.any { it.cleanText().equals("LOCKED", ignoreCase = true) }
         }.mapNotNull { (name, lore) -> readItemObservation(name, lore)?.takeIf { it.xpToNextTier != null } }
         if (lockedProgress.isNotEmpty()) return lockedProgress.minBy { checkNotNull(it.tier) }
         // Do not join a rank from one item to XP from another.

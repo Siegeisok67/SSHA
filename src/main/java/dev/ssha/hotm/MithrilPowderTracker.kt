@@ -8,7 +8,11 @@ internal data class PowderSettingsData(
     var showEvents: Boolean = true,
     var includeCommissionPowder: Boolean = false,
     var position: HudPositionData = HudPositionData(8, 500),
-)
+) {
+    fun prepareAfterLoad() {
+        position = sanitizePosition(position)
+    }
+}
 
 internal class MithrilPowderTracker {
     private val mithril = GrindingTracker(GrindingMaterial.MITHRIL)
@@ -66,7 +70,7 @@ internal class MithrilPowderTracker {
         gainPowder(gain.amount, now, false)
         powderDuringEvents += gain.eventAmount
     }
-    private fun activity(now: Long) { tick(now); lastActivity = now }
+    private fun activity(now: Long) { tick(now); lastActivity = maxOf(lastActivity ?: now, now) }
     fun tick(now: Long) {
         while (pendingProfit.isNotEmpty() && now - pendingProfit.first().first >= GrindingTracker.RECONCILE_MS) {
             val (_, batch) = pendingProfit.removeAt(0)
@@ -93,7 +97,8 @@ internal class MithrilPowderTracker {
     }
     data class Valuation(val coins: Double, val missing: Set<String>)
     fun valuation(price: (String) -> Double?): Valuation {
-        val quantities = (drops.keys + miningDrops.keys).associateWith { ((drops[it] ?: 0L) + (miningDrops[it] ?: 0L)).toDouble() }.toMutableMap()
+        val quantities = (drops.keys + miningDrops.keys).filter { it != "GEMSTONE_POWDER" }
+            .associateWith { ((drops[it] ?: 0L) + (miningDrops[it] ?: 0L)).toDouble() }.toMutableMap()
         if (mithrilRaw > 0L) quantities["REFINED_MITHRIL"] = mithrilRaw / 25_600.0
         if (titaniumRaw > 0L) quantities["REFINED_TITANIUM"] = titaniumRaw / 2_560.0
         var coins = 0.0
@@ -120,27 +125,57 @@ internal class MithrilPowderTracker {
         // before their reconciliation delay expires.
         pendingProfit.forEach { (_, batch) -> batch.forEach { (id, amount) -> drops[id] = (drops[id] ?: 0L) + amount } }
         pendingProfit.clear()
-        lastActivity = null
+        val before = mithrilRaw + titaniumRaw
         mithril.suspend(now); titanium.suspend(now)
+        if (mithrilRaw + titaniumRaw > before) {
+            val gainedAt = maxOf(mithril.latestCommittedAt, titanium.latestCommittedAt)
+            lastActivity = maxOf(lastActivity ?: gainedAt, gainedAt)
+            creditTime(now)
+            powderRate.update(powder.toDouble(), activeMillis)
+        }
+        lastActivity = null
     }
     fun reset() {
         mithril.reset(); titanium.reset(); powderRate.reset(); profitRate.reset(); drops.clear(); miningDrops.clear(); pendingProfit.clear()
         powder = 0L; powderDuringEvents = 0L; activeMillis = 0L; creditedThrough = null; lastActivity = null
     }
-    /** Keys: POWDER, POWDER_MITHRIL, POWDER_TITANIUM. */
-    fun saved(): Map<String, SavedTracker> = mapOf(
-        "POWDER" to SavedTracker(powder, powderDuringEvents, activeMillis),
-        "POWDER_MITHRIL" to SavedTracker(mithrilRaw, 0L, mithril.activeMillis),
-        "POWDER_TITANIUM" to SavedTracker(titaniumRaw, 0L, titanium.activeMillis),
-    )
-    fun restore(saved: Map<String, SavedTracker>) {
+    /** Keys: POWDER, POWDER_MITHRIL, POWDER_TITANIUM, DROP:id, MINING:id, PENDING:index:id. */
+    fun saved(): Map<String, SavedTracker> {
+        val saved = mutableMapOf<String, SavedTracker>()
+        saved["POWDER"] = SavedTracker(powder, powderDuringEvents, activeMillis)
+        saved["POWDER_MITHRIL"] = SavedTracker(mithrilRaw, 0L, mithril.activeMillis)
+        saved["POWDER_TITANIUM"] = SavedTracker(titaniumRaw, 0L, titanium.activeMillis)
+        drops.forEach { (id, amount) -> saved["DROP:$id"] = SavedTracker(amount, 0L, 0L) }
+        miningDrops.forEach { (id, amount) -> saved["MINING:$id"] = SavedTracker(amount, 0L, 0L) }
+        pendingProfit.forEachIndexed { index, (_, batch) ->
+            batch.forEach { (id, amount) -> saved["PENDING:$index:$id"] = SavedTracker(amount, 0L, 0L) }
+        }
+        return saved
+    }
+    fun restore(saved: Map<String, SavedTracker?>) {
         reset()
         saved["POWDER"]?.let {
-            powder = it.total
-            powderDuringEvents = it.eventTotal
-            activeMillis = it.activeMillis
+            powder = it.total.coerceAtLeast(0L)
+            powderDuringEvents = it.eventTotal.coerceAtLeast(0L)
+            activeMillis = it.activeMillis.coerceAtLeast(0L)
         }
         saved["POWDER_MITHRIL"]?.let { mithril.restore(it.total, it.activeMillis) }
         saved["POWDER_TITANIUM"]?.let { titanium.restore(it.total, it.activeMillis) }
+        saved.forEach { (key, tracker) ->
+            val amount = tracker?.total?.coerceAtLeast(0L) ?: 0L
+            when {
+                !key.startsWith("DROP:") && !key.startsWith("MINING:") && !key.startsWith("PENDING:") -> Unit
+                amount <= 0L -> Unit
+                key.startsWith("DROP:") -> drops[key.removePrefix("DROP:")] = amount
+                key.startsWith("MINING:") -> miningDrops[key.removePrefix("MINING:")] = amount
+                else -> {
+                    val parts = key.removePrefix("PENDING:").split(":", limit = 2)
+                    val index = parts.getOrNull(0)?.toIntOrNull()
+                    val id = parts.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                    if (index == null || index < 0 || id == null) return@forEach
+                    drops[id] = (drops[id] ?: 0L) + amount
+                }
+            }
+        }
     }
 }

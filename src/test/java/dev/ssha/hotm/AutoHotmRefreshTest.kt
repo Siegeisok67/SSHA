@@ -113,4 +113,25 @@ class AutoHotmRefreshTest {
         assertTrue(refresh.expire(10_001L, ownershipWindowMs = 10_000L))
         assertFalse(refresh.menuOpened(11_000L, read = false))
     }
+
+    @Test
+    fun `reward messages accept short HOTM Exp and ignore completion prompts`() {
+        assertTrue(AutoHotmRefresh.isRewardMessage("+750 HOTM Exp"))
+        assertTrue(AutoHotmRefresh.isRewardMessage("+1,650 HOTM Experience"))
+        assertTrue(AutoHotmRefresh.isRewardMessage("HEART OF THE MOUNTAIN XP"))
+        assertFalse(AutoHotmRefresh.isRewardMessage("Mithril Miner Commission Complete! Visit the King"))
+    }
+
+    @Test
+    fun `releasing a claimed menu drops ownership and wait state`() {
+        val refresh = AutoHotmRefresh()
+        refresh.request(0L, 0L)
+        assertTrue(refresh.poll(0L, guiOpen = false))
+        assertTrue(refresh.claimMenu(100L, windowMs = 10_000L))
+        assertTrue(refresh.releaseClaimedMenu())
+        assertFalse(refresh.awaitingMenu())
+        assertFalse(refresh.menuOpened(200L, read = true))
+        assertFalse(refresh.releaseClaimedMenu())
+        assertFalse(refresh.expire(20_000L, ownershipWindowMs = 10_000L))
+    }
 }

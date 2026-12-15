@@ -115,4 +115,19 @@ class CommissionRateTrackerTest {
         assertNull(tracker.perHour())
         assertTrue(tracker.isPaused(600_000L))
     }
+
+    @Test
+    fun `returning DONE row after a gap counts once until the attempt resets`() {
+        val tracker = CommissionRateTracker()
+        tracker.observe(listOf("Mithril Miner: 95%"), 0L)
+        tracker.suspend(1_000L)
+        tracker.observe(listOf("Mithril Miner: DONE"), 2_000L)
+        assertEquals(1L, tracker.completed)
+        tracker.observe(emptyList(), 3_000L)
+        tracker.observe(listOf("Mithril Miner: DONE"), 4_000L)
+        assertEquals(1L, tracker.completed)
+        tracker.observe(listOf("Mithril Miner: 0%"), 5_000L)
+        tracker.observe(listOf("Mithril Miner: DONE"), 6_000L)
+        assertEquals(2L, tracker.completed)
+    }
 }

@@ -1,7 +1,10 @@
 package dev.ssha.hotm
 
+import java.math.BigDecimal
+
 internal class PickaxeResetTracker {
     private var cooling = false
+    private var cooldownObserved = false
     private var ability: String? = null
     private var usedAt: Long? = null
     var readyAt: Long? = null
@@ -18,10 +21,18 @@ internal class PickaxeResetTracker {
         if (ability != null && ability != name) reset()
         ability = name
         val value = row.substringAfter(':').trim()
-        if (value.equals("Available", true) || value.equals("Ready", true)) return ready(now)
+        if (value.equals("Available", true) || value.equals("Ready", true)) {
+            // A stale Available row can linger for a tick after the use message.
+            if (cooling && !cooldownObserved) return false
+            return ready(now)
+        }
         val remaining = durationMillis(value) ?: return false
-        if (remaining == 0L) return ready(now)
+        if (remaining == 0L) {
+            if (cooling && !cooldownObserved) return false
+            return ready(now)
+        }
         cooling = true
+        cooldownObserved = true
         readyAt = now + remaining
         usedAt?.let { observedCooldownMillis = now - it + remaining }
         return false
@@ -34,6 +45,7 @@ internal class PickaxeResetTracker {
                 ability = it.groupValues[1]
                 usedAt = now
                 cooling = true
+                cooldownObserved = false
                 readyAt = null
             }
         }
@@ -59,23 +71,44 @@ internal class PickaxeResetTracker {
             lastNotifyAt = now
         }
         cooling = false
+        cooldownObserved = false
         usedAt = null
         readyAt = now
         return notify
     }
-    fun reset() { cooling = false; ability = null; usedAt = null; readyAt = null; observedCooldownMillis = null; lastNotifyAt = null }
+    fun reset() {
+        cooling = false; cooldownObserved = false; ability = null; usedAt = null; readyAt = null
+        observedCooldownMillis = null; lastNotifyAt = null
+    }
 
     companion object {
         private val abilities = setOf("Mining Speed Boost", "Pickobulus", "Gemstone Infusion", "Maniac Miner", "Vein Seeker")
         fun durationMillis(value: String): Long? {
             Regex("^(\\d+):(\\d{2})$").matchEntire(value)?.let {
-                val seconds = it.groupValues[2].toLong()
-                return if (seconds < 60L) (it.groupValues[1].toLong() * 60L + seconds) * 1_000L else null
+                val minutes = it.groupValues[1].toBigIntegerOrNull() ?: return null
+                val seconds = it.groupValues[2].toLongOrNull() ?: return null
+                if (seconds !in 0L..59L) return null
+                return try {
+                    BigDecimal(minutes).multiply(BigDecimal(60_000)).add(BigDecimal.valueOf(seconds * 1_000L))
+                        .longValueExact()
+                } catch (_: ArithmeticException) {
+                    null
+                }
             }
             Regex("(?i)^(?:(\\d+)m\\s*)?(?:(\\d+(?:\\.\\d+)?)s)?$").matchEntire(value)?.let {
-                if (it.groupValues[1].isEmpty() && it.groupValues[2].isEmpty()) return null
-                return ((it.groupValues[1].toLongOrNull() ?: 0L) * 60_000L +
-                    (it.groupValues[2].toDoubleOrNull() ?: 0.0) * 1_000L).toLong()
+                val minutesText = it.groupValues[1]
+                val secondsText = it.groupValues[2]
+                if (minutesText.isEmpty() && secondsText.isEmpty()) return null
+                return try {
+                    var total = BigDecimal.ZERO
+                    if (minutesText.isNotEmpty()) total = total.add(BigDecimal(minutesText).multiply(BigDecimal(60_000)))
+                    if (secondsText.isNotEmpty()) total = total.add(BigDecimal(secondsText).multiply(BigDecimal(1_000)))
+                    total.longValueExact()
+                } catch (_: NumberFormatException) {
+                    null
+                } catch (_: ArithmeticException) {
+                    null
+                }
             }
             return null
         }

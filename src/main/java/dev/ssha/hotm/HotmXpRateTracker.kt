@@ -57,10 +57,13 @@ internal class HotmXpRateTracker {
         baseReward: Long,
         date: LocalDate = LocalDate.now(ZoneOffset.UTC),
         claiming: Boolean = false,
+        track: Boolean = true,
     ): Boolean {
         lastReward = null
-        expireClaims(now)
-        if (date != bonusDate) { bonusDate = date; dailyBonuses = 0; dailyBonusXp = 0L }
+        if (track) {
+            expireClaims(now)
+            if (date != bonusDate) { bonusDate = date; dailyBonuses = 0; dailyBonusXp = 0L }
+        }
         val text = message.replace(Regex("§."), "").trim()
         if (Regex("(?i)commission.*(?:rewards|claimed)|(?:rewards|claimed).*commission").containsMatchIn(text) &&
             !text.contains("visit", true)) commissionRewardUntil = now + 5_000L
@@ -72,37 +75,40 @@ internal class HotmXpRateTracker {
         val xp = match.groupValues[1].replace(",", "").toBigDecimalOrNull()?.let {
             try { it.longValueExact() } catch (_: ArithmeticException) { null }
         }?.takeIf { it > 0L } ?: return false
-        start(now)
-        if (now - menuCreditAt !in 0L..5_000L) menuCredit = 0L
-        val alreadySeen = minOf(menuCredit, xp)
-        menuCredit -= alreadySeen
-        observedXp += xp - alreadySeen
-        hasObservedXp = true
-        if (baseline != null) {
-            chatSinceBaseline += xp - alreadySeen
-            baseline = HotmProgress.advance(checkNotNull(baseline), xp - alreadySeen)
+        var alreadySeen = 0L
+        if (track) {
+            start(now)
+            if (now - menuCreditAt !in 0L..5_000L) menuCredit = 0L
+            alreadySeen = minOf(menuCredit, xp)
+            menuCredit -= alreadySeen
+            observedXp += xp - alreadySeen
+            hasObservedXp = true
+            if (baseline != null) {
+                chatSinceBaseline += xp - alreadySeen
+                baseline = HotmProgress.advance(checkNotNull(baseline), xp - alreadySeen)
+            }
         }
+        val credited = xp - alreadySeen
         // Exact base/daily reward amounts plus an unclaimed completion are supporting evidence,
         // not a blanket 60-second window that mislabels unrelated mining-event rewards.
         val excess = xp - baseReward
         val expectedReward = xp >= baseReward
-        val correlatedCompletion = pendingClaims.isNotEmpty() && expectedReward
+        val correlatedCompletion = track && pendingClaims.isNotEmpty() && expectedReward
         // Never treat the mere presence of a mining event as evidence that an XP reward
         // came from it. Only an explicit nearby event/mineshaft reward message qualifies.
         val eventContext = now <= eventRewardUntil
         val commissionContext = !eventContext && (
             claiming || now <= commissionRewardUntil || correlatedCompletion
         )
-        if (commissionContext && correlatedCompletion) pendingClaims.removeFirst()
-        if (commissionContext && (correlatedCompletion || claiming || now <= commissionRewardUntil) && excess > 300L && dailyBonuses < 4) {
-            dailyBonuses++
-            dailyBonusXp += excess
+        if (track) {
+            if (commissionContext && correlatedCompletion) pendingClaims.removeFirst()
+            if (commissionContext && (correlatedCompletion || claiming || now <= commissionRewardUntil) && excess > 300L && dailyBonuses < 4) {
+                dailyBonuses++
+                dailyBonusXp += excess
+            }
         }
-        val eventXp = when {
-            eventContext -> xp
-            else -> 0L
-        }
-        lastReward = Reward(xp - alreadySeen, commissionContext, eventContext, minOf(eventXp, xp - alreadySeen))
+        val eventXp = if (eventContext) xp else 0L
+        lastReward = Reward(credited, commissionContext, eventContext, minOf(eventXp, credited))
         commissionRewardUntil = Long.MIN_VALUE
         eventRewardUntil = Long.MIN_VALUE
         // The chat line is an authoritative HOTM XP delta even when its source is unknown.
@@ -116,10 +122,18 @@ internal class HotmXpRateTracker {
         // Minecraft can keep the same old lore for many ticks after a live reward.
         // Do not let repeated reads overwrite the reward-adjusted baseline.
         if (next == lastMenuObservation) return baseline ?: next
+        val nextTier = next.tier
+        val nextXp = next.xpToNextTier
         val previous = lastMenuObservation
-        if (previous?.tier != null && next.tier < previous.tier) {
+        if (previous?.tier != null && nextTier < previous.tier) {
             clearBaseline()
         } else if (previous != null) {
+            val previousXp = previous.xpToNextTier
+            if (previous.tier == nextTier && previousXp != null && nextXp > previousXp) {
+                // Delayed or out-of-order lore cannot raise remaining XP within a tier or
+                // rebase the reward-adjusted baseline onto an older sample.
+                return baseline ?: previous
+            }
             val gain = HotmProgress.totalXpGain(previous, next)
             val unseen = (gain - chatSinceBaseline).coerceAtLeast(0L)
             chatSinceBaseline = (chatSinceBaseline - gain).coerceAtLeast(0L)

@@ -1,5 +1,5 @@
 {
-  "required": false,
+  "required": true,
   "package": "dev.ssha.hotm.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": ["SkyblockerCommissionMixin", "LiveGameMessageMixin", "SilentHotmMenuMixin"],

@@ -36,11 +36,12 @@ internal object AddonConfigMenu {
         resetAllGrinding: () -> Unit,
         moveRare: () -> Unit = {}, resetRarePosition: () -> Unit = {}, resetRare: () -> Unit = {},
         installUpdate: () -> Unit = {},
+        restartGame: () -> Unit = {},
     ) {
         val config = AddonMenuConfig(settings, save, moveWidget, resetPosition, resetRate, recheck,
             { message -> SshaChat.chat(message) }, moveGrinding, resetGrindingPosition, resetGrinding,
             movePowder, resetPowderPosition, resetPowder, checkForUpdates, resetAllGrinding, installUpdate,
-            moveRare, resetRarePosition, resetRare)
+            moveRare, resetRarePosition, resetRare, restartGame)
         val processor = config.createProcessor()
         ConfigUtils.openEditor(MoulConfigEditor(processor))
     }
@@ -65,12 +66,14 @@ class AddonMenuConfig internal constructor(
     resetAllGrinding: () -> Unit = {},
     installUpdate: () -> Unit = {},
     moveRare: () -> Unit = {}, resetRarePosition: () -> Unit = {}, resetRare: () -> Unit = {},
+    restartGame: () -> Unit = {},
 ) : Config() {
     @Expose @JvmField
     @Category(name = "About", desc = "SSHA version, stable updates, credits and project links.")
     val about = AboutMenuConfig().also {
         SshaUpdateMenu.onCheck = checkForUpdates
         SshaUpdateMenu.onInstall = installUpdate
+        SshaUpdateMenu.onRestart = restartGame
         SshaUpdateMenu.onManualDownload = { OSUtils.openBrowser(RELEASES_PAGE) }
         SshaUpdateMenu.onChangelog = { OSUtils.openBrowser(RELEASES_PAGE) }
     }
@@ -167,9 +170,9 @@ class WidgetMenuConfig internal constructor(
     @Expose @JvmField
     @ConfigOption(name = "Manual Earned XP", desc = "XP earned within your current tier, not lifetime XP. Apply manual values below to pause automatic capture.")
     @ConfigEditorText
-    var earnedXp: String = settings.hotmTier?.let { current ->
-        val required = HotmProgress.manualObservation(current, 0L).xpToNextTier
-        settings.xpToNextTier?.let { remaining -> (checkNotNull(required) - remaining).coerceAtLeast(0L).toString() }
+    var earnedXp: String = settings.hotmTier?.takeIf { it in 1..10 }?.let { current ->
+        val required = HotmProgress.manualObservation(current, 0L).xpToNextTier ?: 0L
+        settings.xpToNextTier?.let { remaining -> (required - remaining).coerceIn(0L, required).toString() }
     } ?: "0"
 
     @JvmField
@@ -214,7 +217,7 @@ class WidgetMenuConfig internal constructor(
     @JvmField
     @ConfigOption(name = "Reset Hourly Average", desc = "Clear completed commissions and active time to start a new measurement.")
     @ConfigEditorButton(buttonText = "Reset")
-    val resetRate = Runnable { resetRateAction() }
+    val resetRate = Runnable { resetRateAction(); save() }
 
     @JvmField
     @ConfigOption(name = "Reset Event XP", desc = "Clear the estimated mining-event/mineshaft XP counter.")

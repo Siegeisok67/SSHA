@@ -8,7 +8,7 @@ The source is included so SSHA can be inspected, built, tested, maintained, and 
 
 ## Install
 
-Download **ssha_1.4.7.jar** from [GitHub Releases](https://github.com/Siegeisok67/SSHA/releases). Replace the old SSHA jar, do not install both.
+Download **ssha_1.6.0.jar** from [GitHub Releases](https://github.com/Siegeisok67/SSHA/releases). Replace the old SSHA jar, do not install both.
 
 Requires Minecraft **26.2**, Java **25**, Fabric Loader **0.19.3+**, Fabric API **0.155.2+26.2**, Fabric Language Kotlin **1.13.12+kotlin.2.4.0+**, and compatible SkyHanni **9.0.0+**. Skyblocker and SkyOcean are optional, not runtime requirements.
 
@@ -31,7 +31,7 @@ Requires Minecraft **26.2**, Java **25**, Fabric Loader **0.19.3+**, Fabric API 
 - HOTM reward messages update XP left and commissions left immediately after an initial `/hotm` capture, even if another mod hides chat. Refreshed menu lore reconciles rewards once, and repeated or partially stale lore cannot overwrite newer live values. Manual progress deliberately stays fixed until `/ssha auto`.
 - **Silent /hotm reads.** Commission claims (reward chat, or closing the Commissions menu) and `/ssha auto` read `/hotm` without showing the menu: the addon hides the screen, reads the slots, and closes it. A read never starts while another GUI is open. At tier 5+ the XP is on page 2 of `/hotm`, so a silent read turns the page once and reads it; your own `/hotm` menu is never paged. A HOTM menu you open during a pending read is also hidden and closed, so avoid opening `/hotm` in the moment right after a claim.
 - **Pickaxe Ability Reminder** is off by default (Mining → HOTM Widget). It shows a small green **Pickaxe Ability Ready** banner once when Hypixel reports the ability is available again (for example `Pickobulus is now available!` or `Mining Speed Boost is now available!`), on a cooldown → Available tab transition, or on an explicit reset message. Repeats within 5 seconds are suppressed. Cooldown readiness comes from the Pickaxe Ability tab widget, so enable that server widget to observe it. No guessed countdown generates a banner.
-- **Update downloads.** `/ssha` opens the settings menu. Its About category shows the stable-release check, install, release notes, source and issue links inline; your installed version is in the menu title. The checker excludes pre-releases and accepts only the exact versioned SSHA JAR hosted on the official GitHub release, with its SHA-256 digest verified before scheduling replacement. The jar swap runs after Minecraft exits; it does not restart the game or launcher. When a download finishes, chat shows a clickable **Click here to restart your game!** message that closes Minecraft. No background update checks run. Use Releases for manual downloads if the in-game check or install fails.
+- **Update downloads.** `/ssha` opens the settings menu. Its About category shows the stable-release check, install, release notes, source and issue links inline; your installed version is in the menu title. The checker excludes pre-releases and accepts only the exact versioned SSHA JAR hosted on the official GitHub release, with its SHA-256 digest verified before scheduling replacement. The jar swap runs after Minecraft exits; it does not restart the game or launcher. When a download finishes, chat shows a clickable **Click here to restart your game!** message that closes Minecraft. The first login in each game session runs one quiet update check; later logins do not check again and only re-announce a pending update. Invalid release metadata makes the check fail instead of reporting up to date. Use Releases for manual downloads if the in-game check or install fails.
 
 ## Commands
 
@@ -50,13 +50,13 @@ Requires Minecraft **26.2**, Java **25**, Fabric Loader **0.19.3+**, Fabric API 
 
 Open `/hotm` once to capture current tier/XP. Arabic/Roman tiers and abbreviated progress fractions are supported. Manual mode blocks automatic/live changes until `/ssha auto`. For example `/ssha set progress 6 12000` gives 138,000 XP remaining to tier 7 and ~184 commissions at 750 XP. Automatic capture of a *locked* Tier 6 item showing 12,000/100k means current tier 5 with 88,000 XP remaining.
 
-Settings and saved stats live at `config/ssha-hotm-addon.json` for compatibility. Missing or untrusted sack totals and unavailable prices are never invented.
+Settings and saved stats live at `config/ssha-hotm-addon.json` for compatibility. Saves are written atomically; an unreadable config is moved to a `.corrupt-<time>` backup instead of being overwritten. Missing or untrusted sack totals and unavailable prices are never invented.
 
 ## Build and verification
 
 Java 25: `./gradlew build` (Windows: `gradlew.bat build`).
 
-- Installable client jar: `build/libs/ssha_1.4.7.jar`
+- Installable client jar: `build/libs/ssha_1.6.0.jar`
 - Release versioning: every published change bumps the version. Each fix is +0.0.1 (two fixes ship as +0.0.2), a major update with more than 5 reworks is +0.1.0, and a genuine major addition is +1.0.0.
 - GitHub automatically prepares the source archive when a release is published.
 

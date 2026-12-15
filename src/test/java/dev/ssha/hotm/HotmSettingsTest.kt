@@ -8,10 +8,13 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException
 import java.lang.reflect.Proxy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -207,5 +210,108 @@ class HotmSettingsTest {
         settings.applyAutomaticObservation(HotmProgress.Observation(7, null), 3_000L)
         assertEquals(7, settings.hotmTier)
         assertEquals(139_000L, settings.xpToNextTier)
+    }
+
+    @Test
+    fun `loaded settings sanitize invalid progress counters nested configs and saved trackers`() {
+        val json = """
+            {
+              "progressFormatVersion": 1,
+              "commissionXp": -5,
+              "hotmTier": 11,
+              "xpToNextTier": 5000000,
+              "extraEventXp": -20,
+              "commissionsCompleted": -1,
+              "commissionActiveMillis": -2,
+              "commissionWork": -3.5,
+              "hotmXpObserved": -4,
+              "hotmXpMeasuredMillis": -5,
+              "pendingCommissionCompletions": 500,
+              "lastCommissionCompletionAtMs": -6,
+              "activeCommissions": ["A: 1%", null, "A: 1%"],
+              "hudPosition": {"x": 99999999, "y": -99999999, "scale": 0.0},
+              "grinding": {
+                "gold": {"compactAt": 0, "position": {"x": 8, "y": 150, "scale": 1.0}},
+                "diamond": null,
+                "rareSacks": null
+              },
+              "powder": null,
+              "savedTrackers": {
+                "Apple": {
+                  "GOLD": {"total": -5, "eventTotal": -2, "activeMillis": -7},
+                  "BAD": null
+                },
+                "Empty": null,
+                "NullValue": {"GOLD": null}
+              }
+            }
+        """.trimIndent()
+        val restored = GsonBuilder().create().fromJson(json, AddonSettingsData::class.java)
+        restored.prepareAfterLoad()
+        assertEquals(1L, restored.commissionXp)
+        assertNull(restored.hotmTier)
+        assertNull(restored.xpToNextTier)
+        assertEquals(0L, restored.extraEventXp)
+        assertEquals(0L, restored.commissionsCompleted)
+        assertEquals(0L, restored.commissionActiveMillis)
+        assertEquals(0.0, restored.commissionWork, 0.0)
+        assertEquals(0L, restored.hotmXpObserved)
+        assertEquals(0L, restored.hotmXpMeasuredMillis)
+        assertEquals(100, restored.pendingCommissionCompletions)
+        assertEquals(0L, restored.lastCommissionCompletionAtMs)
+        assertEquals(listOf("A: 1%"), restored.activeCommissions)
+        assertEquals(HudPositionData(100_000, -100_000, 0.25f), restored.hudPosition)
+        assertEquals(1L, restored.grinding.gold.compactAt)
+        assertFalse(restored.grinding.diamond.enabled)
+        assertEquals(20_160L, restored.grinding.diamond.compactAt)
+        assertEquals(HudPositionData(8, 200), restored.grinding.diamond.position)
+        assertEquals(HudPositionData(8, 550), restored.grinding.rareSacks.position)
+        assertEquals(HudPositionData(8, 500), restored.powder.position)
+        assertEquals(mapOf("GOLD" to SavedTracker(0, 0, 0)), restored.savedTrackers["Apple"])
+        assertFalse(restored.savedTrackers.containsKey("Empty"))
+        assertEquals(emptyMap<String, SavedTracker>(), restored.savedTrackers["NullValue"])
+    }
+
+    @Test
+    fun `progress loading clamps tiers and xp to valid ranges`() {
+        val gson = GsonBuilder().create()
+        fun load(json: String): AddonSettingsData =
+            gson.fromJson(json, AddonSettingsData::class.java).also { it.prepareAfterLoad() }
+        val tierTen = load("""{"progressFormatVersion":1,"hotmTier":10,"xpToNextTier":12345}""")
+        assertEquals(10, tierTen.hotmTier)
+        assertEquals(0L, tierTen.xpToNextTier)
+        val clamped = load("""{"progressFormatVersion":1,"hotmTier":6,"xpToNextTier":999999}""")
+        assertEquals(6, clamped.hotmTier)
+        assertEquals(150_000L, clamped.xpToNextTier)
+        val negative = load("""{"progressFormatVersion":1,"hotmTier":6,"xpToNextTier":-5}""")
+        assertEquals(0L, negative.xpToNextTier)
+        val invalid = load("""{"progressFormatVersion":1,"hotmTier":0,"xpToNextTier":500}""")
+        assertNull(invalid.hotmTier)
+        assertNull(invalid.xpToNextTier)
+        val noTier = load("""{"progressFormatVersion":1,"hotmTier":null,"xpToNextTier":999999}""")
+        assertNull(noTier.hotmTier)
+        assertEquals(400_000L, noTier.xpToNextTier)
+    }
+
+    @Test
+    fun `atomic settings write replaces the file and leaves no temporary file`() {
+        val file = configDirectory.resolve("ssha-hotm-addon.json").toFile()
+        saveTextAtomically(file, "first")
+        saveTextAtomically(file, "second")
+        assertEquals("second", file.toPath().readText())
+        assertFalse(configDirectory.resolve("ssha-hotm-addon.json.tmp").toFile().exists())
+    }
+
+    @Test
+    fun `corrupt settings backup preserves original bytes and removes the source`() {
+        val file = configDirectory.resolve("ssha-hotm-addon.json").toFile()
+        val original = "{ not valid json\n\"hotmTier\": 6".toByteArray()
+        file.writeBytes(original)
+        val backup = backupCorruptSettings(file)
+        assertNotNull(backup)
+        assertFalse(file.exists())
+        assertTrue(checkNotNull(backup).exists())
+        assertTrue(original.contentEquals(Files.readAllBytes(backup.toPath())))
+        assertNull(backupCorruptSettings(configDirectory.resolve("missing.json").toFile()))
     }
 }

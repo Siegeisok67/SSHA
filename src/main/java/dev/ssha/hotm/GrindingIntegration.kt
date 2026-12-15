@@ -87,9 +87,9 @@ internal class GrindingIntegration(
         val time = now()
         val active = minecraft.player != null && MiningArea.current()
         if (SkyBlockUtils.currentIsland != lastIsland) {
+            settlePowder(time)
             trackers.values.forEach { it.suspend(time) }
             powderTracker.suspend(time)
-            powderAccounting.reset()
             lastIsland = SkyBlockUtils.currentIsland
             lastSnapshotAt = Long.MIN_VALUE
             lastWarningSnapshotAt = Long.MIN_VALUE
@@ -99,8 +99,8 @@ internal class GrindingIntegration(
         val warningSnapshot = active && (lastWarningSnapshotAt == Long.MIN_VALUE || time - lastWarningSnapshotAt >= 1_000L)
         val profileReady = ProfileStorageData.sackProfiles != null
         if (profileReady && !profileReadyPrevious) {
+            settlePowder(time)
             popupAt.clear()
-            powderAccounting.reset()
         }
         profileReadyPrevious = profileReady
         if (snapshot) lastSnapshotAt = time
@@ -131,7 +131,7 @@ internal class GrindingIntegration(
             checkNotNull(widgets[material]).tick(minecraft)
         }
         val trackPowder = active && (settings().powder.enabled || settings().grinding.mithril.enabled || settings().grinding.titanium.enabled) && powderArea()
-        if (powderEnabled && !trackPowder) { powderTracker.suspend(time); powderAccounting.reset() }
+        if (powderEnabled && !trackPowder) { settlePowder(time); powderTracker.suspend(time) }
         if (trackPowder) {
             powderAccounting.drain(time, settings().powder.includeCommissionPowder) { gain, at -> powderTracker.gainPowder(gain, at) }
             powderTracker.tick(time)
@@ -197,22 +197,24 @@ internal class GrindingIntegration(
     @HandleEvent
     fun onProfileJoin(event: ProfileJoinEvent) {
         if (event.name.isEmpty()) return
-        switchProfile(event.name)
+        val time = now()
+        val previousProfile = profile
+        settlePowder(time)
+        switchProfile(event.name, time)
         rareSacks.reset()
         popupAt.clear()
-        sacks.clear(); craftedProducts.clear()
-        powderAccounting.reset()
+        sacks.clear()
         profileReadyPrevious = false
         lastSnapshotAt = Long.MIN_VALUE
         lastWarningSnapshotAt = Long.MIN_VALUE
-        resetHotmSession()
+        if (shouldResetHotmSession(previousProfile, event.name)) resetHotmSession()
     }
 
     @HandleEvent
     fun onProfileDataReady(event: ProfileDataReadyEvent) {
+        settlePowder(now())
         popupAt.clear()
-        sacks.clear(); craftedProducts.clear()
-        powderAccounting.reset()
+        sacks.clear()
         profileReadyPrevious = true
         lastSnapshotAt = Long.MIN_VALUE
         lastWarningSnapshotAt = Long.MIN_VALUE
@@ -220,10 +222,11 @@ internal class GrindingIntegration(
 
     fun onGameMessage(text: String) {
         if (!SkyBlockUtils.inSkyBlock) return
+        val clean = text.replace(Regex("§."), "")
         val screen = Minecraft.getInstance().gui.screen() as? net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<*>
         if (screen?.title?.string?.contains("Commissions", true) == true) powderAccounting.claiming(now())
         powderAccounting.message(text, now())
-        Regex("^You Supercrafted (.+?)(?: x([0-9][0-9,]*))?!$").matchEntire(text.trim())?.let { match ->
+        Regex("^You Supercrafted (.+?)(?: x([0-9][0-9,]*))?!$").matchEntire(clean.trim())?.let { match ->
             val name = match.groupValues[1].trim()
             val material = GrindingMaterial.entries.firstOrNull { it.productId.replace('_', ' ').equals(name, true) }
             if (material != null && settings().grinding[material].enabled && MiningArea.current()) {
@@ -232,17 +235,17 @@ internal class GrindingIntegration(
             }
         }
         when {
-            text.trim() == "CHEST LOCKPICKED" || text.trim() == "LOOT CHEST COLLECTED" -> {
+            clean.trim() == "CHEST LOCKPICKED" || clean.trim() == "LOOT CHEST COLLECTED" -> {
                 insidePowderChestMessage = SkyBlockUtils.currentIsland == IslandType.CRYSTAL_HOLLOWS
                 return
             }
-            insidePowderChestMessage && text.contains("▬▬▬▬▬▬▬▬▬▬") -> {
+            insidePowderChestMessage && clean.contains("▬▬▬▬▬▬▬▬▬▬") -> {
                 insidePowderChestMessage = false
                 return
             }
             !insidePowderChestMessage -> return
         }
-        val reward = parsePowderChestReward(text) ?: return
+        val reward = parsePowderChestReward(clean) ?: return
         if (settings().powder.enabled && powderArea()) {
             powderTracker.eventDrop(reward.first, reward.second, now())
         }
@@ -351,9 +354,19 @@ internal class GrindingIntegration(
         save()
     }
 
-    private fun switchProfile(name: String) {
+    private fun settlePowder(time: Long) {
+        powderAccounting.settle(time, settings().powder.includeCommissionPowder) { gain, at ->
+            powderTracker.gainPowder(gain, at)
+        }
+    }
+
+    private fun switchProfile(name: String, time: Long) {
         if (profile == name) return
-        profile?.let { settings().savedTrackers[it] = snapshotTrackers() }
+        profile?.let {
+            trackers.values.forEach { tracker -> tracker.suspend(time) }
+            powderTracker.suspend(time)
+            settings().savedTrackers[it] = snapshotTrackers()
+        }
         trackers.values.forEach { it.reset() }
         powderTracker.reset()
         profile = name
@@ -365,14 +378,17 @@ internal class GrindingIntegration(
         GrindingMaterial.entries.forEach { material ->
             val tracker = checkNotNull(trackers[material])
             saved[material.name] = SavedTracker(tracker.totalRaw, 0L, tracker.activeMillis)
+            craftedProducts[material]?.takeIf { it > 0L }?.let { saved["CRAFTED_${material.name}"] = SavedTracker(it, 0L, 0L) }
         }
         saved.putAll(powderTracker.saved())
         return saved
     }
 
     private fun restoreTrackers(saved: Map<String, SavedTracker>) {
+        craftedProducts.clear()
         GrindingMaterial.entries.forEach { material ->
             saved[material.name]?.let { checkNotNull(trackers[material]).restore(it.total, it.activeMillis) }
+            saved["CRAFTED_${material.name}"]?.takeIf { it.total > 0L }?.let { craftedProducts[material] = it.total }
         }
         powderTracker.restore(saved)
     }
@@ -392,7 +408,7 @@ internal class GrindingIntegration(
 
     fun movePowder() = powderWidget.requestEditor()
     fun resetPowderPosition() = powderWidget.resetPosition(8, 500)
-    fun resetPowder() { powderTracker.reset(); powderAccounting.reset() }
+    fun resetPowder() { powderTracker.reset(); powderAccounting.reset(); save() }
     fun render(graphics: GuiGraphicsExtractor) { widgets.values.forEach { it.render(graphics) }; powderWidget.render(graphics); rareWidget.render(graphics) }
 
     private fun powderArea(): Boolean = MiningArea.current()
@@ -427,7 +443,14 @@ internal class GrindingIntegration(
     fun resetPosition(material: GrindingMaterial) {
         checkNotNull(widgets[material]).resetPosition(8, 150 + material.ordinal * 50)
     }
-    fun reset(material: GrindingMaterial) { checkNotNull(trackers[material]).reset(); popupAt.remove(material); craftedProducts.remove(material); lastSnapshotAt = Long.MIN_VALUE; lastWarningSnapshotAt = Long.MIN_VALUE }
+    fun reset(material: GrindingMaterial) {
+        checkNotNull(trackers[material]).reset()
+        popupAt.remove(material)
+        craftedProducts.remove(material)
+        lastSnapshotAt = Long.MIN_VALUE
+        lastWarningSnapshotAt = Long.MIN_VALUE
+        save()
+    }
 
     private fun lines(material: GrindingMaterial): List<Component> = buildList {
         val tracker = checkNotNull(trackers[material])
@@ -486,6 +509,8 @@ internal class GrindingIntegration(
             return apiAmount ?: loreAmount
         }
         internal fun jewelIsland(island: IslandType): Boolean = island == IslandType.MINESHAFT || island == IslandType.DWARVEN_MINES
+        internal fun shouldResetHotmSession(previousProfile: String?, newProfile: String): Boolean =
+            previousProfile != null && previousProfile != newProfile
         private val miningMaterialIds = setOf(
             "MITHRIL_ORE", "ENCHANTED_MITHRIL", "TITANIUM_ORE", "ENCHANTED_TITANIUM",
             "UMBER", "ENCHANTED_UMBER", "TUNGSTEN", "ENCHANTED_TUNGSTEN",
@@ -505,8 +530,8 @@ internal class GrindingIntegration(
             "WISHING_COMPASS", "ASCENSION_ROPE", "PICKONIMBUS", "ESSENCE_GOLD", "ESSENCE_DIAMOND", "GEMSTONE_POWDER",
         )
         internal fun parsePowderChestReward(message: String): Pair<String, Long>? {
-            val match = chestRewardPattern.matchEntire(message) ?: return null
-            val name = match.groupValues[1].replace(Regex("§."), "").trim()
+            val match = chestRewardPattern.matchEntire(message.replace(Regex("§."), "")) ?: return null
+            val name = match.groupValues[1].trim()
                 .replace(Regex("^[^\\p{L}]+"), "").trim()
             val id = when (name) {
                 "Gemstone Powder" -> "GEMSTONE_POWDER"

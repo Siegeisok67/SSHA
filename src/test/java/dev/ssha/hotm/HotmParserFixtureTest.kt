@@ -193,4 +193,19 @@ class HotmParserFixtureTest {
             HotmProgress.activeCommissions(listOf("§eMithril Miner: §a2/10", "Goblin Slayer: 1/5", "Crystal Collector: DONE")),
         )
     }
+
+    @Test
+    fun `non-selector tier rows never anchor or report the current tier`() {
+        assertEquals(null, HotmProgress.readMenuObservation(listOf("Heart of the Mountain 6" to listOf("UNLOCKED"))))
+        assertEquals(null, HotmProgress.readMenuObservation(listOf(
+            "Heart of the Mountain 6" to listOf("UNLOCKED", "12,000 / 100,000 HOTM XP"),
+        )))
+        assertEquals(
+            HotmProgress.Observation(5, null),
+            HotmProgress.readMenuObservation(listOf(
+                "Tier 5" to listOf("UNLOCKED"),
+                "Heart of the Mountain 6" to listOf("UNLOCKED"),
+            )),
+        )
+    }
 }

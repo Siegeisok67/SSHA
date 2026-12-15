@@ -113,8 +113,12 @@ internal class CommissionRateTracker {
                 val lastKnown = lastKnownRows[name]
                 val old = lastKnown?.let(::progressValue)
                 val next = progressValue(value)
-                if (!isDone(value) && (lastKnown?.let(::isDone) == true ||
-                    (old != null && next != null && next < old))) {
+                if (isDone(value)) {
+                    // The widget can disappear while a commission finishes; count its DONE row
+                    // when it returns, unless chat already counted that completion.
+                    if (lastKnown != null && !isDone(lastKnown) && name !in countedNames) complete(name, now)
+                } else if (lastKnown?.let(::isDone) == true ||
+                    (old != null && next != null && next < old)) {
                     countedNames.remove(name)
                     attemptProgress[name] = next ?: 0.0
                     etaStart[name] = activeMillis

@@ -7,8 +7,10 @@ internal object SshaUpdateMenu {
     var installed: String = "development"
     var latest: String? = null
     var checking: Boolean = false
+    var installable: Boolean = false
     var onCheck: () -> Unit = {}
     var onInstall: () -> Unit = {}
+    var onRestart: () -> Unit = {}
     var onManualDownload: () -> Unit = { OSUtils.openBrowser(RELEASES_PAGE) }
     var onChangelog: () -> Unit = { OSUtils.openBrowser(RELEASES_PAGE) }
 
@@ -25,10 +27,13 @@ internal object SshaUpdateMenu {
         else -> "§a$installed"
     }
 
+    fun canInstall(): Boolean = installable && hasUpdate()
+
     fun primaryLabel(): String = when {
         checking -> "Checking…"
         latest == null -> "Check for Updates"
-        hasUpdate() -> "Install Update"
+        canInstall() -> "Install Update"
+        hasUpdate() -> "Restart to Finish"
         else -> "Up to date"
     }
 

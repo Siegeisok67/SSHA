@@ -82,4 +82,40 @@ class HotmXpRateTrackerTest {
         tracker.observation(HotmProgress.Observation(5, 80_000L), 20_000L)
         assertEquals(1_200L, tracker.observedXp)
     }
+
+    @Test
+    fun `stale higher remaining observation cannot regress baseline or double count`() {
+        val tracker = HotmXpRateTracker()
+        tracker.observation(HotmProgress.Observation(6, 138_000L), 0L)
+        tracker.observation(HotmProgress.Observation(6, 136_500L), 1_000L)
+        assertEquals(1_500L, tracker.observedXp)
+        assertEquals(
+            HotmProgress.Observation(6, 136_500L),
+            tracker.observation(HotmProgress.Observation(6, 137_250L), 2_000L),
+        )
+        assertEquals(1_500L, tracker.observedXp)
+        assertEquals(
+            HotmProgress.Observation(6, 136_500L),
+            tracker.observation(HotmProgress.Observation(6, 138_000L), 3_000L),
+        )
+        assertEquals(1_500L, tracker.observedXp)
+    }
+
+    @Test
+    fun `untracked chat parses a reward without changing session totals or baseline`() {
+        val tracker = HotmXpRateTracker()
+        tracker.observation(HotmProgress.Observation(6, 138_000L), 0L)
+        tracker.completion(1_000L)
+        assertTrue(tracker.chat("+1,650 HOTM Experience", 2_000L, 750L, today, claiming = true, track = false))
+        assertEquals(0L, tracker.observedXp)
+        assertEquals(0, tracker.dailyBonuses)
+        assertEquals(0L, tracker.dailyBonusXp)
+        assertFalse(tracker.hasObservedXp)
+        assertEquals(1_650L, tracker.lastReward?.xp)
+        assertEquals(
+            HotmProgress.Observation(6, 137_250L),
+            tracker.observation(HotmProgress.Observation(6, 137_250L), 3_000L),
+        )
+        assertEquals(750L, tracker.observedXp)
+    }
 }
